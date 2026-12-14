@@ -826,16 +826,11 @@ const GAS_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbxC61IJh8lS4YhJF
       const rawGenPool = (BOOK_DB.student_gen && BOOK_DB.student_gen[mbti]) || [];
       const adultRaw = (BOOK_DB.adult && BOOK_DB.adult[mbti]) || [];
 
-      // student_pic 기반 풀에서 그림책(청구기호 '그림' 시작 또는 pic === true)만 우선 선별
-      const strictPicPool = rawPicPool.filter(b => {
-        const c = String(b.c || "").trim();
-        return b.pic === true || c.startsWith("그림");
-      });
+      // 시트 H열(청구기호 c)에 '그림'이 포함된 도서만 그림책으로 판별
+      const hasPicKeyword = b => String(b.c || "").includes("그림");
+      const strictPicPool = rawPicPool.filter(hasPicKeyword);
       const picRaw = strictPicPool.length > 0 ? strictPicPool : rawPicPool;
-      const genRaw = rawGenPool.filter(b => {
-        const c = String(b.c || "").trim();
-        return !(b.pic === true && c.startsWith("그림"));
-      });
+      const genRaw = rawGenPool.filter(b => !hasPicKeyword(b));
 
       if (state.schoolType === "교사") {
         const historyKey = `adult_${mbti}`;
@@ -956,21 +951,36 @@ const GAS_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbxC61IJh8lS4YhJF
       }).join("");
     }
 
+    let enrichRequestSeq = 0;
+
     function enrichBooksWithYes24() {
+      const currentReqId = ++enrichRequestSeq;
+      const targetSnapshot = state.recommendedBooks.map(b => ({
+        key: getBookUniqueKey(b),
+        t: b.t,
+        a: b.a
+      }));
+
       if (!GAS_WEBAPP_URL || GAS_WEBAPP_URL.includes("YOUR_GOOGLE_APPS_SCRIPT")) {
         renderBooks(state.recommendedBooks, false);
         return;
       }
 
       renderBooks(state.recommendedBooks, true);
-      const compactBooks = state.recommendedBooks.map(b => ({ t: b.t, a: b.a }));
+      const compactBooks = targetSnapshot.map(b => ({ t: b.t, a: b.a }));
       const endpoint = `${GAS_WEBAPP_URL}?action=enrichBooks&books=${encodeURIComponent(JSON.stringify(compactBooks))}`;
 
       fetch(endpoint)
         .then(res => res.json())
         .then(data => {
+          // 사용자가 다시 추천 버튼을 눌러 새 요청이 시작된 경우 이전 응답 무시
+          if (currentReqId !== enrichRequestSeq) return;
+
           if (data && data.ok && Array.isArray(data.items)) {
             state.recommendedBooks = state.recommendedBooks.map((book, idx) => {
+              const snap = targetSnapshot[idx];
+              if (!snap || getBookUniqueKey(book) !== snap.key) return book;
+
               const info = data.items[idx] || {};
               return {
                 ...book,
@@ -983,6 +993,7 @@ const GAS_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbxC61IJh8lS4YhJF
           renderBooks(state.recommendedBooks, false);
         })
         .catch(() => {
+          if (currentReqId !== enrichRequestSeq) return;
           renderBooks(state.recommendedBooks, false);
         });
     }
