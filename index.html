@@ -786,62 +786,120 @@ const GAS_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbxC61IJh8lS4YhJF
       return copy;
     }
 
-    function pickRecommendedBooks(mbti) {
-      let pool = [];
-      let poolCategory = "gen";
+    function pickFromSubPool(subPool, count, seenSet, prevLastSet, excludeKeys = new Set()) {
+      if (!Array.isArray(subPool) || subPool.length === 0 || count <= 0) return [];
 
-      if (state.schoolType === "교사") {
-        poolCategory = "adult";
-        pool = [...((BOOK_DB.adult && BOOK_DB.adult[mbti]) || [])];
-      } else if (state.schoolType === "초등학교" && (state.grade === "1학년" || state.grade === "2학년")) {
-        poolCategory = "low_elem";
-        // 저학년은 그림책 전체 + 일반도서 전체를 후보 풀로 넓혀 다양성 확보
-        pool = [
-          ...((BOOK_DB.student_pic && BOOK_DB.student_pic[mbti]) || []),
-          ...((BOOK_DB.student_gen && BOOK_DB.student_gen[mbti]) || [])
-        ];
-      } else {
-        poolCategory = "gen";
-        pool = [...((BOOK_DB.student_gen && BOOK_DB.student_gen[mbti]) || [])];
-      }
-
-      // 동일 도서 중복 제거 (청구기호/제목/저자 기준)
       const uniqueMap = new Map();
-      pool.forEach(b => uniqueMap.set(getBookUniqueKey(b), b));
-      const uniquePool = Array.from(uniqueMap.values());
+      subPool.forEach(b => {
+        const k = getBookUniqueKey(b);
+        if (!excludeKeys.has(k)) uniqueMap.set(k, b);
+      });
+      const uniqueSub = Array.from(uniqueMap.values());
+      if (uniqueSub.length === 0) return [];
 
-      if (uniquePool.length === 0) return [];
+      const actualTarget = Math.min(count, uniqueSub.length);
 
-      const historyKey = `${poolCategory}_${mbti}`;
-      if (!shownBooksHistory[historyKey]) {
-        shownBooksHistory[historyKey] = new Set();
-      }
-      const seenSet = shownBooksHistory[historyKey];
-      const prevLastSet = lastShownByKey[historyKey] || new Set();
-      const targetCount = Math.min(6, uniquePool.length);
-
-      // 1순위: 아직 안 본 도서 중 직전 추천과도 겹치지 않는 도서
-      let primary = uniquePool.filter(b => {
+      let primary = uniqueSub.filter(b => {
         const k = getBookUniqueKey(b);
         return !seenSet.has(k) && !prevLastSet.has(k);
       });
 
-      // 안 본 도서가 부족하면 이력 초기화 후 직전 추천 도서를 제외한 나머지부터 우선 선택
-      if (primary.length < targetCount) {
+      if (primary.length < actualTarget) {
         seenSet.clear();
-        primary = uniquePool.filter(b => !prevLastSet.has(getBookUniqueKey(b)));
+        primary = uniqueSub.filter(b => !prevLastSet.has(getBookUniqueKey(b)));
       }
 
-      let picked = shuffleArray(primary).slice(0, targetCount);
+      let picked = shuffleArray(primary).slice(0, actualTarget);
 
-      // 전체 후보 수가 6권 이하라 직전 도서에서도 채워야 하는 경우 부족분만 보충
-      if (picked.length < targetCount) {
+      if (picked.length < actualTarget) {
         const pickedKeys = new Set(picked.map(getBookUniqueKey));
-        const fallbackPool = uniquePool.filter(b => !pickedKeys.has(getBookUniqueKey(b)));
-        const extra = shuffleArray(fallbackPool).slice(0, targetCount - picked.length);
+        const fallbackPool = uniqueSub.filter(b => !pickedKeys.has(getBookUniqueKey(b)));
+        const extra = shuffleArray(fallbackPool).slice(0, actualTarget - picked.length);
         picked = picked.concat(extra);
       }
 
+      return picked;
+    }
+
+    function pickRecommendedBooks(mbti) {
+      const picRaw = (BOOK_DB.student_pic && BOOK_DB.student_pic[mbti]) || [];
+      const genRaw = (BOOK_DB.student_gen && BOOK_DB.student_gen[mbti]) || [];
+      const adultRaw = (BOOK_DB.adult && BOOK_DB.adult[mbti]) || [];
+
+      if (state.schoolType === "교사") {
+        const historyKey = `adult_${mbti}`;
+        if (!shownBooksHistory[historyKey]) shownBooksHistory[historyKey] = new Set();
+        const seenSet = shownBooksHistory[historyKey];
+        const prevLastSet = lastShownByKey[historyKey] || new Set();
+        const picked = pickFromSubPool(adultRaw, 6, seenSet, prevLastSet);
+        picked.forEach(b => seenSet.add(getBookUniqueKey(b)));
+        lastShownByKey[historyKey] = new Set(picked.map(getBookUniqueKey));
+        return picked;
+      }
+
+      if (state.schoolType === "초등학교" && (state.grade === "1학년" || state.grade === "2학년")) {
+        // 저학년(1·2학년): 그림책(student_pic) 우선 4권 먼저 추천 후, 나머지 자리를 일반도서(student_gen)로 채움
+        const historyKey = `low_elem_pic4_${mbti}`;
+        if (!shownBooksHistory[historyKey]) shownBooksHistory[historyKey] = new Set();
+        const seenSet = shownBooksHistory[historyKey];
+        const prevLastSet = lastShownByKey[historyKey] || new Set();
+
+        const picPriorityTarget = Math.min(4, picRaw.length);
+        let picked = pickFromSubPool(picRaw, picPriorityTarget, seenSet, prevLastSet);
+
+        const pickedKeys = new Set(picked.map(getBookUniqueKey));
+        const remainingCount = Math.max(0, 6 - picked.length);
+        if (remainingCount > 0) {
+          const genPicked = pickFromSubPool(genRaw, remainingCount, seenSet, prevLastSet, pickedKeys);
+          picked = picked.concat(genPicked);
+          genPicked.forEach(b => pickedKeys.add(getBookUniqueKey(b)));
+        }
+
+        if (picked.length < 6) {
+          const combined = [...picRaw, ...genRaw];
+          const extraPicked = pickFromSubPool(combined, 6 - picked.length, seenSet, prevLastSet, pickedKeys);
+          picked = picked.concat(extraPicked);
+        }
+
+        picked.forEach(b => seenSet.add(getBookUniqueKey(b)));
+        lastShownByKey[historyKey] = new Set(picked.map(getBookUniqueKey));
+        return picked;
+      }
+
+      if (state.schoolType === "초등학교" && (state.grade === "3학년" || state.grade === "4학년")) {
+        // 중학년(3·4학년): 그림책(student_pic) 1권을 먼저 섞어 보여준 뒤, 나머지 5권을 일반도서(student_gen)로 채움
+        const historyKey = `mid_elem_pic1_${mbti}`;
+        if (!shownBooksHistory[historyKey]) shownBooksHistory[historyKey] = new Set();
+        const seenSet = shownBooksHistory[historyKey];
+        const prevLastSet = lastShownByKey[historyKey] || new Set();
+
+        const picPriorityTarget = Math.min(1, picRaw.length);
+        let picked = pickFromSubPool(picRaw, picPriorityTarget, seenSet, prevLastSet);
+
+        const pickedKeys = new Set(picked.map(getBookUniqueKey));
+        const remainingCount = Math.max(0, 6 - picked.length);
+        if (remainingCount > 0) {
+          const genPicked = pickFromSubPool(genRaw, remainingCount, seenSet, prevLastSet, pickedKeys);
+          picked = picked.concat(genPicked);
+          genPicked.forEach(b => pickedKeys.add(getBookUniqueKey(b)));
+        }
+
+        if (picked.length < 6) {
+          const combined = [...picRaw, ...genRaw];
+          const extraPicked = pickFromSubPool(combined, 6 - picked.length, seenSet, prevLastSet, pickedKeys);
+          picked = picked.concat(extraPicked);
+        }
+
+        picked.forEach(b => seenSet.add(getBookUniqueKey(b)));
+        lastShownByKey[historyKey] = new Set(picked.map(getBookUniqueKey));
+        return picked;
+      }
+
+      const historyKey = `gen_${mbti}`;
+      if (!shownBooksHistory[historyKey]) shownBooksHistory[historyKey] = new Set();
+      const seenSet = shownBooksHistory[historyKey];
+      const prevLastSet = lastShownByKey[historyKey] || new Set();
+      const picked = pickFromSubPool(genRaw, 6, seenSet, prevLastSet);
       picked.forEach(b => seenSet.add(getBookUniqueKey(b)));
       lastShownByKey[historyKey] = new Set(picked.map(getBookUniqueKey));
       return picked;
