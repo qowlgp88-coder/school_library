@@ -822,9 +822,20 @@ const GAS_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbxC61IJh8lS4YhJF
     }
 
     function pickRecommendedBooks(mbti) {
-      const picRaw = (BOOK_DB.student_pic && BOOK_DB.student_pic[mbti]) || [];
-      const genRaw = (BOOK_DB.student_gen && BOOK_DB.student_gen[mbti]) || [];
+      const rawPicPool = (BOOK_DB.student_pic && BOOK_DB.student_pic[mbti]) || [];
+      const rawGenPool = (BOOK_DB.student_gen && BOOK_DB.student_gen[mbti]) || [];
       const adultRaw = (BOOK_DB.adult && BOOK_DB.adult[mbti]) || [];
+
+      // student_pic 기반 풀에서 그림책(청구기호 '그림' 시작 또는 pic === true)만 우선 선별
+      const strictPicPool = rawPicPool.filter(b => {
+        const c = String(b.c || "").trim();
+        return b.pic === true || c.startsWith("그림");
+      });
+      const picRaw = strictPicPool.length > 0 ? strictPicPool : rawPicPool;
+      const genRaw = rawGenPool.filter(b => {
+        const c = String(b.c || "").trim();
+        return !(b.pic === true && c.startsWith("그림"));
+      });
 
       if (state.schoolType === "교사") {
         const historyKey = `adult_${mbti}`;
